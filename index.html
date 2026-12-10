@@ -33,7 +33,6 @@
       border-radius: 10px; padding: 10px 12px; font-size: 1rem;
     }
     textarea { min-height: 150px; line-height: 1.5; resize: vertical; }
-    .search-bar { position: relative; }
     .tabs {
       display: flex; gap: 6px; overflow-x: auto; padding: 10px 16px;
       border-bottom: 1px solid var(--border); background: var(--bg);
@@ -80,9 +79,7 @@
     .note-preview h1, .note-preview h2, .note-preview h3 { margin: 10px 0 6px; color: var(--accent); }
     .note-preview ul { padding-left: 20px; margin: 6px 0; }
     .note-preview p { margin: 6px 0; line-height: 1.55; }
-    .backlinks-box {
-      margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border);
-    }
+    .backlinks-box { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }
     .login-box {
       max-width: 400px; margin: 80px auto; text-align: center; background: var(--card);
       padding: 28px; border-radius: 16px; border: 1px solid var(--border);
@@ -107,12 +104,12 @@
     <div class="top-row">
       <div class="brand" onclick="setTab('inbox')" style="cursor:pointer;">Me vs Me</div>
       <div style="display:flex; gap:6px; align-items:center;">
-        <span id="userEmail" style="font-size:0.75rem; color:var(--muted); max-width:130px; overflow:hidden; text-overflow:ellipsis;"></span>
+        <button class="btn btn-sm" onclick="openMdImporter()">Import MD</button>
         <button class="btn btn-sm" onclick="exportAll()">Export</button>
         <button class="btn btn-sm" onclick="logOut()">Out</button>
       </div>
     </div>
-    <div class="search-bar">
+    <div>
       <input id="searchInput" type="search" placeholder="Search notes, inbox, notebooks, topics..." oninput="render()" />
     </div>
   </header>
@@ -132,7 +129,6 @@
   <button class="fab" title="Quick Add" onclick="openQuickAdd()">+</button>
 </div>
 
-<!-- DETAIL / EDITOR MODAL -->
 <div class="modal-bg" id="modalBg" onclick="if(event.target===this) closeModal()">
   <div class="modal" id="modalBody"></div>
 </div>
@@ -142,7 +138,7 @@
   import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
   import {
     initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-    collection, doc, setDoc, deleteDoc, onSnapshot, serverTimestamp
+    collection, doc, setDoc, deleteDoc, onSnapshot
   } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -160,7 +156,6 @@
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
   });
 
-  // State: all items live in collection "items" with field `kind`: 'inbox' | 'note' | 'notebook' | 'topic'
   let items = [];
   let activeTab = 'inbox';
   let unsubscribe = null;
@@ -178,13 +173,9 @@
   };
 
   window.signIn = async () => {
-    try {
-      await signInWithPopup(auth, new GoogleAuthProvider());
-    } catch (e) {
-      showErr("loginError", e.message);
-    }
+    try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+    catch (e) { showErr("loginError", e.message); }
   };
-
   window.logOut = () => signOut(auth);
 
   function showErr(id, msg) {
@@ -203,7 +194,6 @@
     }
     document.getElementById("loginScreen").style.display = "none";
     document.getElementById("appShell").style.display = "block";
-    document.getElementById("userEmail").textContent = user.email;
     showErr("permError", "");
 
     unsubscribe = onSnapshot(collection(db, "items"), (snap) => {
@@ -226,7 +216,6 @@
   function getBacklinks(id) {
     return items.filter(i => Array.isArray(i.links) && i.links.includes(id));
   }
-
   function escapeHtml(str = "") {
     return String(str).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
   }
@@ -481,6 +470,98 @@
       createdAt: prev.createdAt || Date.now()
     });
     openItem(id);
+  };
+
+  // --- STAGE 1.5: NOTION MARKDOWN IMPORTER ---
+  window.openMdImporter = () => {
+    const linkable = items.filter(i => i.kind === "notebook" || i.kind === "topic");
+    const modal = document.getElementById("modalBody");
+    modal.innerHTML = `
+      <div class="row" style="justify-content:space-between;">
+        <strong style="font-size:1.15rem;">Import Notion Markdown (.md)</strong>
+        <button class="btn btn-sm" onclick="closeModal()">Close</button>
+      </div>
+      <p style="color:var(--muted); font-size:0.9rem; margin-top:0;">
+        Select one or many <code>.md</code> files exported from Notion. Notion's random ID suffix on filenames is cleaned automatically.
+      </p>
+
+      <span class="label">1. Choose .md files</span>
+      <input type="file" id="mdFilesInput" accept=".md,.txt,text/markdown" multiple />
+
+      <div class="row" style="margin-top:10px;">
+        <div style="flex:1;">
+          <span class="label">2. Import as</span>
+          <select id="mdTargetKind">
+            <option value="note">Notes (Draft)</option>
+            <option value="note_final">Notes (Final)</option>
+            <option value="inbox">Inbox (to sort later)</option>
+          </select>
+        </div>
+        <div style="flex:1;">
+          <span class="label">3. Optional: Link all to Notebook/Topic</span>
+          <select id="mdLinkTarget">
+            <option value="">-- None --</option>
+            ${linkable.map(l => `<option value="${l.id}">${l.kind}: ${escapeHtml(l.title)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+
+      <div id="mdImportStatus" style="color:var(--ok); font-size:0.9rem; margin:10px 0;"></div>
+      <div style="text-align:right;">
+        <button class="btn btn-primary" onclick="runMdImport()">Import Selected Files</button>
+      </div>
+    `;
+    document.getElementById("modalBg").classList.add("open");
+  };
+
+  function cleanNotionFilename(filename) {
+    // Strip .md extension and Notion's trailing 32-char hex ID (e.g. "My Note 1a2b3c4d5e6f...")
+    let base = filename.replace(/\.(md|txt)$/i, "");
+    base = base.replace(/\s+[0-9a-f]{32}$/i, "");
+    return base.trim() || "Untitled Note";
+  }
+
+  window.runMdImport = async () => {
+    const input = document.getElementById("mdFilesInput");
+    const files = Array.from(input?.files || []);
+    if (!files.length) { alert("Please select at least one .md file first."); return; }
+
+    const target = document.getElementById("mdTargetKind").value;
+    const linkId = document.getElementById("mdLinkTarget").value;
+    const links = linkId ? [linkId] : [];
+    const statusEl = document.getElementById("mdImportStatus");
+
+    let count = 0;
+    for (const file of files) {
+      statusEl.textContent = `Importing ${count + 1} of ${files.length}...`;
+      const rawText = await file.text();
+      const lines = rawText.split(/\r?\n/);
+
+      // Use clean filename as title; if first line is "# Same Title", strip duplicate H1
+      let title = cleanNotionFilename(file.name);
+      if (lines[0] && lines[0].startsWith("# ")) {
+        const h1 = lines[0].slice(2).trim();
+        if (h1) title = h1;
+        lines.shift();
+      }
+      const body = lines.join("\n").trim();
+
+      const kind = target === "inbox" ? "inbox" : "note";
+      const status = target === "inbox" ? "Inbox" : (target === "note_final" ? "Final" : "Draft");
+      const id = "item_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+
+      await saveRecord(id, {
+        kind, title, body, status, fav: false, links,
+        createdAt: Date.now()
+      });
+      count++;
+    }
+
+    statusEl.textContent = `Done! Imported ${count} note${count === 1 ? "" : "s"}.`;
+    setTimeout(() => {
+      closeModal();
+      setTab(target === "inbox" ? "inbox" : "notes");
+    }, 900);
   };
 
   async function saveRecord(id, data) {
